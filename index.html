@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="deep" data-glass="liquid">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, interactive-widget=resizes-visual">
+  <title>Nebula Notes</title>
+  <meta name="description" content="Your notes as a galaxy you can fly through.">
+  <meta name="theme-color" content="#03040b">
+  <meta name="color-scheme" content="dark light">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Nebula">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="css/app.css">
+  <link rel="modulepreload" href="js/main.js">
+</head>
+<body data-view="galaxy">
+  <canvas id="galaxy" aria-label="Your notes as a galaxy"></canvas>
+  <div id="app"></div>
+  <div id="toasts" aria-live="polite"></div>
+  <noscript><p style="color:#fff;padding:40px;font-family:system-ui">Nebula needs JavaScript to run.</p></noscript>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
