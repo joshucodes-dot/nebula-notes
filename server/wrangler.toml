@@ -12,4 +12,4 @@ crons = ["* * * * *"]
 [[d1_databases]]
 binding = "DB"
 database_name = "nebula-push"
-database_id = "REPLACE_WITH_DATABASE_ID"
+database_id = "9553787c-8e59-4599-8644-5049f7447e63"

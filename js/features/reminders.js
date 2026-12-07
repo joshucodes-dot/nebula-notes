@@ -6,7 +6,7 @@ import * as store from '../store.js';
 import * as db from '../db.js';
 import { isIOS, isStandalone, debounce, DAY_MS } from '../util.js';
 
-export const PUSH_SERVER = ''; // address of the deployed push server
+export const PUSH_SERVER = 'https://nebula-push.joshucodes.workers.dev'; // the reminder server (server/worker.js)
 
 const live = (n) => n.dueAt && !n.doneAt && !n.deletedAt && !n.archivedAt;
 const swReady = () => navigator.serviceWorker.ready;

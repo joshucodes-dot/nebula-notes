@@ -1,5 +1,5 @@
 // Offline support: cache the app so it opens with no connection. Notes live in IndexedDB, not here.
-const VERSION = 'nebula-v1.1.0';
+const VERSION = 'nebula-v1.1.1';
 const ASSETS = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/maskable-512.png',
