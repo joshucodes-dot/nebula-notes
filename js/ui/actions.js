@@ -7,6 +7,7 @@ import { addToCalendar } from '../features/calendar.js';
 import * as templates from '../features/templates.js';
 import * as vault from '../features/crypto.js';
 import { formatDue, isIOS, haptic, relTime } from '../util.js';
+import * as reminders from '../features/reminders.js';
 
 export function pin(id) {
   const n = store.togglePin(id);
@@ -225,4 +226,26 @@ export async function menu(id, { fromEditor = false } = {}) {
     case 'archive': if (fromEditor) app.closeEditor(); setTimeout(() => archive(id), fromEditor ? 350 : 0); break;
     case 'trash': if (fromEditor) app.closeEditor(); setTimeout(() => trash(id), fromEditor ? 350 : 0); break;
   }
+}
+
+// Turn on phone notifications for comets. Must run straight from a tap (iPhone requires it).
+export async function enableReminders() {
+  const r = await reminders.enable();
+  if (r.ok) {
+    haptic(10);
+    toast('Reminders on — your phone will ping you when a comet is due', { icon: 'comet', duration: 5000 });
+    return true;
+  }
+  const why = {
+    install: ['Add Nebula to your Home Screen first', 'On iPhone, notifications only work in the Home Screen app. In Safari tap Share → Add to Home Screen, then open Nebula from its icon and turn reminders on there.'],
+    blocked: ['Notifications are turned off', isIOS()
+      ? 'Open the iPhone Settings app → Notifications → Nebula, and turn on Allow Notifications. Then come back and try again.'
+      : 'Notifications for this site are blocked in your browser settings. Allow them, then try again.'],
+    unsupported: ['Not supported here', 'This browser cannot receive notifications. On iPhone, update to iOS 16.4 or later and use the Home Screen app.'],
+    unavailable: ['Reminders are not set up', 'This copy of Nebula has no reminder server configured.'],
+    offline: ['You’re offline', 'Connect to the internet once to turn reminders on. After that, reminders arrive whenever your phone has signal.'],
+    error: ['Couldn’t reach the reminder server', 'Please try again in a minute.'],
+  }[r.reason];
+  if (why) await dialog({ title: why[0], message: why[1] });
+  return false;
 }

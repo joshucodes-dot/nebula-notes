@@ -21,6 +21,7 @@ export const DEFAULT_SETTINGS = {
   glass: 'liquid',      // liquid | frosted | solid
   tilt: false,          // glass highlight follows phone tilt
   lowPower: false,
+  quality: 'auto',      // graphics: auto | high | balanced | battery
   motion: true,         // gentle ambient motion when idle
   ambient: false,       // space hum
   backupReminder: true,

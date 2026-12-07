@@ -16,13 +16,28 @@ import { tour } from './ui/tour.js';
 import * as actions from './ui/actions.js';
 import { toast, confirm } from './ui/overlay.js';
 import { createSample, clearSample } from './features/sample.js';
-import { initLight, enableTilt } from './features/light.js';
+import { initLight, enableTilt, light } from './features/light.js';
 import { startHum, stopHum, suspendHum } from './features/ambient.js';
 import { exportJSON } from './features/backup.js';
+import * as reminders from './features/reminders.js';
 import { SUN } from './galaxy/layout.js';
-import { debounce, dayKey, DAY_MS, relTime, haptic } from './util.js';
+import { debounce, dayKey, DAY_MS, relTime, haptic, isIOS } from './util.js';
 
 const root = document.documentElement;
+
+// Graphics quality: 'auto' adapts to the frame rate; the level that worked last time is
+// remembered so the next launch starts there. iPhones start at Balanced and step up if smooth.
+const Q_LEVEL = { high: 2, balanced: 1, battery: 0 };
+const savedAutoQuality = () => {
+  const v = Number(localStorage.getItem('nebula-quality'));
+  return Number.isFinite(v) && localStorage.getItem('nebula-quality') !== null ? v : (isIOS() ? 1 : 2);
+};
+const qualityMode = () => (store.state.settings.lowPower ? 'battery' : store.state.settings.quality || 'auto');
+function showQuality(q) {
+  root.dataset.quality = String(q);
+  light.minGap = q === 0 ? 400 : 140;
+  updateLens();
+}
 
 function applySettings(key) {
   const S = store.state.settings;
@@ -33,9 +48,13 @@ function applySettings(key) {
   if (g) {
     if (!key || key === 'theme') g.setTheme(S.theme);
     g.motion = S.motion && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const lp = !!S.lowPower;
+    const mode = qualityMode();
+    const lp = mode === 'battery';
+    g.autoQuality = mode === 'auto';
+    if (!key || key === 'quality' || key === 'lowPower') g.setQuality(mode === 'auto' ? savedAutoQuality() : Q_LEVEL[mode]);
     if (g.lowPower !== lp) { g.lowPower = lp; g.resize(); }
     g.lensOn = S.glass === 'liquid' && !lp;
+    showQuality(g.quality);
     g.invalidate();
   }
   updateLens();
@@ -78,6 +97,11 @@ async function boot() {
     onDragStart: () => preview.hide(),
     onCamera: () => saveCamera(),
     onGlassTint,
+    onQuality: (q) => {
+      localStorage.setItem('nebula-quality', String(q));
+      showQuality(q);
+      if (app.view === 'settings') settings.render();
+    },
   });
   app.galaxy = galaxy;
   galaxy.layout.gravity = !!store.state.app.gravity;
@@ -129,13 +153,27 @@ async function boot() {
   renderToday();
 
   // React to data changes
-  const rebuildSoon = debounce(() => {
+  let rebuildPending = false;
+  const rebuildNow = () => {
+    rebuildPending = false;
     galaxy.rebuild();
     renderToday();
     if (app.view === 'log') log.render();
     if (app.view === 'settings') settings.render();
     preview.refresh();
-  }, 60);
+    syncReminders();
+  };
+  const rebuildQuick = debounce(rebuildNow, 60);
+  // While the editor is open the galaxy is hidden behind it, so typing does not rebuild it
+  // after every few keystrokes; it catches up after a pause or when the editor closes.
+  const rebuildLazy = debounce(rebuildNow, 1500);
+  const rebuildSoon = () => {
+    rebuildPending = true;
+    if (editor.isOpen()) { rebuildQuick.cancel(); rebuildLazy(); }
+    else { rebuildLazy.cancel(); rebuildQuick(); }
+  };
+  const closedBefore = app.onEditorClosed;
+  app.onEditorClosed = (id) => { if (rebuildPending) rebuildLazy.flush(); closedBefore(id); };
   store.on('notes', rebuildSoon);
   store.on('systems', rebuildSoon);
   store.on('galaxy-switch', () => { preview.hide(); galaxy.selected = null; galaxy.rebuild(); restoreCamera(false); refreshChrome(); rebuildSoon(); });
@@ -156,9 +194,14 @@ async function boot() {
       if (store.state.darkKey && Date.now() - hiddenAt > 5 * 60000) store.closeVault();
       galaxy.invalidate();
       renderToday();
+      syncReminders();
     }
   });
   window.addEventListener('pagehide', () => store.flush());
+  // Tapping a reminder notification while Nebula is already open
+  navigator.serviceWorker?.addEventListener('message', (e) => {
+    if (e.data?.type === 'open-note') openFromReminder(e.data.id);
+  });
 
   // Keyboard shortcuts (desktop)
   window.addEventListener('keydown', (e) => {
@@ -179,6 +222,36 @@ async function boot() {
   // Ask the browser to keep our data (best effort; installed apps usually get it)
   setTimeout(() => requestPersistence(), 4000);
   registerSW();
+  syncReminders();
+}
+
+// ---------- reminders ----------
+let knownDue = null;
+function syncReminders() {
+  reminders.syncSoon();
+  reminders.updateBadge();
+  reminders.armInApp(onCometDue);
+  // The first time you set a due date after opening Nebula, offer notifications (only ever once).
+  const now = Date.now(), due = new Set();
+  for (const n of store.state.notes.values()) if (n.dueAt > now && !n.doneAt && !n.deletedAt && !n.archivedAt) due.add(n.id + ':' + n.dueAt);
+  const added = knownDue && [...due].some((k) => !knownDue.has(k));
+  knownDue = due;
+  if (added && !store.state.app.pushHinted && reminders.status() === 'off') {
+    store.state.app.pushHinted = true;
+    store.saveMeta('app');
+    setTimeout(() => toast('Get a notification when it’s due?', { icon: 'comet', action: 'Turn on', duration: 9000, onAction: () => actions.enableReminders() }), 1600);
+  }
+}
+// A comet came due while Nebula is open
+function onCometDue(t) {
+  app.galaxy?.invalidate();
+  renderToday();
+  reminders.updateBadge();
+  if (document.hidden || reminders.status() === 'on') return; // the phone notification covers it
+  const n = [...store.state.notes.values()].find((x) => x.dueAt === t && !x.doneAt && !x.deletedAt && !x.archivedAt);
+  if (!n) return;
+  haptic(20);
+  toast(`${store.info(n).title} is due`, { icon: 'comet', action: 'Open', duration: 8000, onAction: () => openFromReminder(n.id) });
 }
 
 function hasTodayItems() {
@@ -283,12 +356,15 @@ function handleLaunchParams() {
     if (text) {
       const lines = text.split('\n');
       const n = store.createNote({ title: lines[0].slice(0, 90), body: lines.slice(1).join('\n') });
-      toast('Caught in the Nebula', { icon: 'sparkle', action: 'Open', onAction: () => app.openNote(n.id) });
+      toast('Caught in the Nebula', { icon: 'sparkle', action: 'Open', onAction: () => openFromReminder(n.id) });
     }
   }
   const nw = p.get('new');
   if (nw) setTimeout(() => app.capture({ mode: nw === 'note' ? undefined : nw }), 400);
-  if (shared || nw) history.replaceState(null, '', location.pathname);
+  // Opened from a reminder notification
+  const nid = p.get('note');
+  if (nid) setTimeout(() => openFromReminder(nid), 350);
+  if (shared || nw || nid) history.replaceState(null, '', location.pathname);
 }
 
 // ---------- offline support ----------
@@ -312,3 +388,12 @@ function registerSW() {
 }
 
 boot();
+// Open a note from a reminder, switching to its galaxy first if needed.
+function openFromReminder(id) {
+  const n = store.state.notes.get(id);
+  if (!n || n.deletedAt) return;
+  if (n.galaxyId && n.galaxyId !== store.state.app.currentGalaxyId && store.state.galaxies.has(n.galaxyId)) {
+    store.setCurrentGalaxy(n.galaxyId);
+    setTimeout(() => app.openNote(id), 120);
+  } else app.openNote(id);
+}

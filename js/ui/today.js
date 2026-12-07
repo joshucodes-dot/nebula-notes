@@ -17,8 +17,8 @@ export function buildToday() {
 }
 
 export function toggle(open = !card.classList.contains('open')) {
-  if (open) render();
   card.classList.toggle('open', open);
+  if (open) render();
   setTimeout(() => app.updateLens?.(), 420);
 }
 export const collapse = () => card?.classList.contains('open') && toggle(false);
@@ -45,6 +45,7 @@ export function render() {
   const recent = notes.filter((n) => !shown.has(n.id) && !(n.dueAt && !n.doneAt)).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 4);
   const overdue = due.filter((n) => n.dueAt < Date.now()).length;
   countEl.textContent = due.length ? `· ${due.length} due${overdue ? `, ${overdue} late` : ''}` : pinned.length ? `· ${pinned.length} pinned` : '· all clear';
+  if (!card.classList.contains('open')) return; // collapsed: only the count is visible
 
   const kids = [];
   if (due.length) kids.push(h('div.section-label', 'Comets today'), ...due.map((n) => row(n, { comet: true })));

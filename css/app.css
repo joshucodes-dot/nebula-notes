@@ -1,5 +1,11 @@
 /* ============ Nebula Notes — Liquid Glass styles ============ */
 
+/* The light position for the glass sheen. Registered so CSS can animate it smoothly;
+   JavaScript only sets the target, instead of restyling the page every frame. */
+@property --lx { syntax: '<percentage>'; inherits: true; initial-value: 30%; }
+@property --ly { syntax: '<percentage>'; inherits: true; initial-value: 0%; }
+@property --la { syntax: '<angle>'; inherits: true; initial-value: 160deg; }
+
 :root {
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "Segoe UI", Roboto, sans-serif;
   --rounded: ui-rounded, -apple-system, "SF Pro Rounded", system-ui, sans-serif;
@@ -49,6 +55,11 @@
 :root[data-glass="frosted"] { --blur: 20px; --blur-thick: 30px; --sat: 170%; }
 :root[data-glass="solid"] { --blur: 0px; --blur-thick: 0px; --sat: 100%; --glass-a: .9; --glass-thick-a: .95; }
 :root[data-glass="solid"] .glass, :root[data-glass="solid"] .glass-thick { background: var(--surface) !important; }
+/* Graphics quality (set automatically from the frame rate, or in Settings). Blur cost grows
+   with its radius, and every glass layer is re-blurred whenever the galaxy behind it moves. */
+:root[data-quality="1"] { --blur-thick: 18px; --sat: 160%; }
+:root[data-quality="0"] { --blur: 6px; --blur-thick: 12px; --sat: 125%; --shadow: 0 6px 18px rgba(0, 0, 0, .4); }
+:root[data-quality="0"][data-theme="daylight"] { --shadow: 0 6px 16px rgba(40, 60, 120, .16); }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body {
@@ -71,9 +82,13 @@ svg.i { width: 22px; height: 22px; flex: none; stroke: currentColor; fill: none;
   background:
     linear-gradient(rgba(var(--shade), calc(var(--tint, 0) * .38)), rgba(var(--shade), calc(var(--tint, 0) * .38))),
     rgba(var(--glass-base), var(--glass-a));
-  -webkit-backdrop-filter: blur(var(--blur)) saturate(var(--sat)) brightness(1.04);
-  backdrop-filter: blur(var(--blur)) saturate(var(--sat)) brightness(1.04);
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(var(--sat));
+  backdrop-filter: blur(var(--blur)) saturate(var(--sat));
   box-shadow: var(--shadow), inset 0 0 0 .5px rgba(255, 255, 255, .12);
+}
+/* Solid glass needs no backdrop at all (a zero blur still costs a backdrop layer) */
+:root[data-glass="solid"] .glass, :root[data-glass="solid"] .glass-thick, :root[data-glass="solid"] .view.panel {
+  -webkit-backdrop-filter: none; backdrop-filter: none;
 }
 .glass-thick {
   background: rgba(var(--glass-base), var(--glass-thick-a));
@@ -88,6 +103,7 @@ svg.i { width: 22px; height: 22px; flex: none; stroke: currentColor; fill: none;
     radial-gradient(120% 85% at var(--lx) var(--ly), rgba(255, 255, 255, var(--sheen)) 0%, rgba(255, 255, 255, 0) 46%),
     linear-gradient(180deg, rgba(255, 255, 255, .08), rgba(255, 255, 255, 0) 42%);
   opacity: .7;
+  transition: --lx .7s var(--smooth), --ly .7s var(--smooth);
 }
 /* bright rim light around the edge */
 .glass::after, .glass-thick::after {
@@ -96,6 +112,12 @@ svg.i { width: 22px; height: 22px; flex: none; stroke: currentColor; fill: none;
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  transition: --la .7s var(--smooth);
+}
+/* Low quality: a plain rim instead of a masked gradient ring */
+:root[data-quality="0"] .glass::after, :root[data-quality="0"] .glass-thick::after {
+  -webkit-mask: none; mask: none; padding: 0; background: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .32), inset 0 0 0 .5px rgba(255, 255, 255, .16);
 }
 :root[data-glass="solid"] .glass::before, :root[data-glass="solid"] .glass-thick::before { opacity: .25; }
 
@@ -185,10 +207,10 @@ body:not([data-view="galaxy"]) #topbar, body:not([data-view="galaxy"]) #today, b
 #preview {
   position: fixed; z-index: 25; left: 12px; right: 12px; margin: 0 auto; max-width: 480px;
   bottom: calc(var(--dock-gap) + var(--dock-h) + 12px); border-radius: 28px; padding: 14px 14px 12px 16px;
-  transform: translateY(30px) scale(.96); opacity: 0; pointer-events: none;
-  transition: transform .45s var(--spring), opacity .25s;
+  transform: translateY(30px) scale(.96); opacity: 0; pointer-events: none; visibility: hidden;
+  transition: transform .45s var(--spring), opacity .25s, visibility 0s linear .45s;
 }
-#preview.show { transform: none; opacity: 1; pointer-events: auto; }
+#preview.show { transform: none; opacity: 1; pointer-events: auto; visibility: visible; transition-delay: 0s; }
 #preview .ph { display: flex; align-items: flex-start; gap: 10px; }
 #preview .kind { width: 34px; height: 34px; border-radius: 12px; display: grid; place-items: center; background: var(--chip); flex: none; color: var(--c); }
 #preview .kind svg.i { width: 19px; height: 19px; }
@@ -216,11 +238,13 @@ body:not([data-view="galaxy"]) #topbar, body:not([data-view="galaxy"]) #today, b
   position: fixed; inset: 0; z-index: 15; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
   padding: calc(var(--safe-t) + 14px) 16px calc(var(--dock-gap) + var(--dock-h) + 30px);
   opacity: 0; pointer-events: none; transform: translateY(18px) scale(.985);
-  transition: opacity .3s var(--smooth), transform .45s var(--spring);
+  /* fully hidden once faded out, so an invisible panel never keeps a live blur */
+  visibility: hidden;
+  transition: opacity .3s var(--smooth), transform .45s var(--spring), visibility 0s linear .45s;
 }
 .view.panel { background: var(--panel-bg); -webkit-backdrop-filter: blur(30px) saturate(160%); backdrop-filter: blur(30px) saturate(160%); }
-:root[data-glass="solid"] .view.panel { background: var(--surface); }
-.view.show { opacity: 1; pointer-events: auto; transform: none; }
+:root[data-glass="solid"] .view.panel, :root[data-quality="0"] .view.panel { background: var(--surface); -webkit-backdrop-filter: none; backdrop-filter: none; }
+.view.show { opacity: 1; pointer-events: auto; transform: none; visibility: visible; transition-delay: 0s; }
 .big-title { font: 800 34px var(--rounded); letter-spacing: -.01em; margin: 6px 4px 2px; }
 .subtitle { color: var(--text-dim); font-size: 14px; margin: 0 4px 14px; }
 .seg { display: flex; padding: 3px; border-radius: 14px; background: var(--chip); margin-bottom: 12px; position: relative; }
@@ -354,6 +378,7 @@ mark { background: rgba(255, 212, 94, .35); color: inherit; border-radius: 3px; 
   opacity: 0; pointer-events: none;
 }
 #capture.show { opacity: 1; pointer-events: auto; }
+#capture:not(.show) { visibility: hidden; }
 #capture.anim { transition: left .5s var(--spring), top .5s var(--spring), width .5s var(--spring), height .5s var(--spring), border-radius .5s var(--smooth), opacity .2s; }
 #capture .cap-inner { display: flex; flex-direction: column; height: 100%; padding: 12px; gap: 8px; transition: opacity .25s .08s; }
 #capture:not(.open) .cap-inner { opacity: 0; transition-delay: 0s; }
@@ -439,9 +464,10 @@ mark { background: rgba(255, 212, 94, .35); color: inherit; border-radius: 3px; 
 /* ============ Time Warp ============ */
 #timewarp {
   position: fixed; z-index: 35; left: 12px; right: 12px; max-width: 520px; margin: 0 auto; bottom: var(--dock-gap); border-radius: 28px; padding: 12px 14px;
-  display: flex; flex-direction: column; gap: 8px; transform: translateY(140%); transition: transform .45s var(--spring);
+  display: flex; flex-direction: column; gap: 8px; transform: translateY(140%); visibility: hidden;
+  transition: transform .45s var(--spring), visibility 0s linear .45s;
 }
-#timewarp.show { transform: none; }
+#timewarp.show { transform: none; visibility: visible; transition-delay: 0s; }
 #timewarp .tw-top { display: flex; align-items: center; gap: 10px; }
 #timewarp .tw-date { flex: 1; font: 700 17px var(--rounded); }
 #timewarp .tw-date small { display: block; font: 500 12.5px var(--font); color: var(--text-dim); }
@@ -469,3 +495,5 @@ mark { background: rgba(255, 212, 94, .35); color: inherit; border-radius: 3px; 
   .view > * { max-width: 640px; margin-left: auto; margin-right: auto; }
 }
 input[type=search]::-webkit-search-cancel-button, input[type=search]::-webkit-search-decoration { -webkit-appearance: none; appearance: none; display: none; }
+.q-chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 14px 4px; }
+.q-note { color: var(--text-dim); font-size: 13px; line-height: 1.45; padding: 6px 16px 14px; }

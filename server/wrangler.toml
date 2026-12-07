@@ -1,0 +1,15 @@
+# Cloudflare Worker that sends Nebula's reminder notifications. Deploy from this folder:
+#   npx wrangler deploy
+name = "nebula-push"
+main = "worker.js"
+compatibility_date = "2025-06-01"
+workers_dev = true
+
+# Check for due reminders every minute
+[triggers]
+crons = ["* * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "nebula-push"
+database_id = "REPLACE_WITH_DATABASE_ID"

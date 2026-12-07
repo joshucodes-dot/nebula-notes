@@ -8,6 +8,7 @@ import * as templates from '../features/templates.js';
 import { enableTilt, disableTilt, tiltSupported } from '../features/light.js';
 import { startHum, stopHum } from '../features/ambient.js';
 import { storageInfo, requestPersistence } from '../db.js';
+import * as reminders from '../features/reminders.js';
 import { noteRow } from './noterow.js';
 import { toast, confirm, editSystem, actionSheet } from './overlay.js';
 import { isIOS, isStandalone, relTime, formatDate } from '../util.js';
@@ -64,9 +65,54 @@ export function render() {
       else disableTilt();
     }) : null));
 
+  // Graphics quality
+  const mode = S.lowPower ? 'battery' : S.quality || 'auto';
+  const level = ['Low', 'Balanced', 'High'][app.galaxy?.quality ?? 2];
+  const qNote = {
+    auto: `Picks the most detail your phone can draw smoothly. Right now: ${level}.`,
+    high: 'Sharpest stars and the full glass effect.',
+    balanced: 'A little softer, noticeably smoother on older phones.',
+    battery: 'Least detail and no idle animation. Easiest on your battery.',
+  }[mode];
+  kids.push(h('div.group-title', 'Graphics'), h('div.group',
+    h('div.q-chips', [['auto', 'Auto'], ['high', 'High'], ['balanced', 'Balanced'], ['battery', 'Battery saver']].map(([k, name]) =>
+      h('button.chip', { class: mode === k ? 'on' : '', onclick: () => {
+        store.setSetting('lowPower', k === 'battery');
+        store.setSetting('quality', k === 'battery' ? 'auto' : k);
+        render();
+      } }, name))),
+    h('div.q-note', qNote)));
+
+  // Reminders (phone notifications for comets)
+  const rs = reminders.status();
+  const upcomingN = reminders.upcoming().length;
+  const rKids = [];
+  if (rs === 'on' || rs === 'off') {
+    const on = rs === 'on';
+    const flip = async () => {
+      if (on) { await reminders.disable(); toast('Reminders off', { icon: 'comet' }); }
+      else await actions.enableReminders();
+      render();
+    };
+    rKids.push(row('Notify me when a comet is due', h('span.switch', { class: on ? 'on' : '', role: 'switch', 'aria-checked': String(on), onclick: (e) => { e.stopPropagation(); flip(); } }), flip,
+      on ? (upcomingN ? `${upcomingN} upcoming reminder${upcomingN === 1 ? '' : 's'}` : 'No comets coming up — give a note a due date') : 'Even when Nebula is closed'));
+    if (on) rKids.push(row('Send a test notification', h('span', { html: icon('comet'), style: { display: 'grid', color: 'var(--accent)' } }), async () => {
+      try { await reminders.sendTest(); toast('Sent — it should pop up in a few seconds', { icon: 'comet' }); }
+      catch { toast('Couldn’t reach the reminder server. Try again in a minute.'); }
+    }, 'Lock your phone to see it arrive'));
+  } else {
+    const msg = {
+      install: ['Add Nebula to your Home Screen first', 'On iPhone, notifications only work in the Home Screen app. Open Nebula from its icon, then turn this on.'],
+      blocked: ['Notifications are turned off', isIOS() ? 'Turn them on in the Settings app → Notifications → Nebula.' : 'Allow notifications for this site in your browser settings.'],
+      unsupported: ['Not available in this browser', 'On iPhone you need iOS 16.4 or later and the Home Screen app.'],
+    }[rs] || ['', ''];
+    rKids.push(row(msg[0], null, null, msg[1]));
+  }
+  rKids.push(h('div.q-note', 'Only the times of your reminders are sent to Nebula’s reminder server, never your notes. The notification is written on your phone.'));
+  if (rs !== 'unavailable') kids.push(h('div.group-title', 'Reminders'), h('div.group', ...rKids));
+
   kids.push(h('div.group-title', 'Motion & sound'), h('div.group',
     toggleRow('Ambient motion', 'motion', 'Gentle orbits and twinkling while you look'),
-    toggleRow('Low-power mode', 'lowPower', 'Less animation and no glass bending, to save battery'),
     toggleRow('Space hum', 'ambient', 'A soft generated background sound', (v) => { v ? startHum() : stopHum(); })));
 
   // Mission log

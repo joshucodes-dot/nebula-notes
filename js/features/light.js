@@ -2,25 +2,31 @@
 // otherwise drifts toward your finger.
 import { clamp } from '../util.js';
 
+// Setting a variable on the page root restyles the whole page, so it is set at most a few
+// times a second and only when the light has really moved; CSS transitions (the variables are
+// registered with @property in app.css) make the movement smooth in between.
 const root = document.documentElement.style;
-let target = { x: 30, y: 0, a: 160 };
-let cur = { ...target };
-let raf = 0;
+let cur = { x: 30, y: 0, a: 160 };
+let pending = null;
+let timer = 0;
+let lastSet = 0;
 let tiltOn = false;
+export const light = { minGap: 140 }; // ms between updates; raised at low graphics quality
 
-function tick() {
-  raf = 0;
-  cur.x += (target.x - cur.x) * 0.18;
-  cur.y += (target.y - cur.y) * 0.18;
-  cur.a += (target.a - cur.a) * 0.18;
-  root.setProperty('--lx', cur.x.toFixed(1) + '%');
-  root.setProperty('--ly', cur.y.toFixed(1) + '%');
-  root.setProperty('--la', cur.a.toFixed(1) + 'deg');
-  if (Math.abs(target.x - cur.x) + Math.abs(target.y - cur.y) + Math.abs(target.a - cur.a) > 0.3) raf = requestAnimationFrame(tick);
+function apply() {
+  timer = 0;
+  if (!pending) return;
+  cur = pending; pending = null; lastSet = performance.now();
+  root.setProperty('--lx', cur.x.toFixed(0) + '%');
+  root.setProperty('--ly', cur.y.toFixed(0) + '%');
+  root.setProperty('--la', cur.a.toFixed(0) + 'deg');
 }
 function aim(x, y, a) {
-  target = { x, y, a };
-  if (!raf) raf = requestAnimationFrame(tick);
+  if (Math.abs(x - cur.x) + Math.abs(y - cur.y) + Math.abs(a - cur.a) < 3) { pending = null; return; }
+  pending = { x, y, a };
+  if (timer) return;
+  const wait = Math.max(0, light.minGap - (performance.now() - lastSet));
+  timer = setTimeout(apply, wait);
 }
 
 export function initLight() {

@@ -57,6 +57,14 @@ export class Galaxy {
     this.motion = true;
     this.lowPower = false;
     this.lensOn = true;
+    // Graphics quality: 2 = high, 1 = balanced, 0 = low. With autoQuality on, the renderer
+    // steps down by itself when frames run slow, and back up when there is room.
+    this.quality = 2;
+    this.autoQuality = true;
+    this.perf = { dts: [], costs: [], good: 0, dropped: false };
+    this.chain = false;
+    this.textW = new Map();   // cached label widths
+    this.strCache = new Map(); // cached date strings
     this.last = performance.now();
     this.loadedAt = performance.now();
     this.raf = 0;
@@ -81,19 +89,27 @@ export class Galaxy {
       x: (rand01('cx' + i) - 0.5) * 5200, y: (rand01('cy' + i) - 0.5) * 5200,
       size: 2600 + rand01('cs' + i) * 2400, color: this.theme.clouds[i % this.theme.clouds.length],
     }));
-    this.bgGrad = null;
+    this.bdKey = null;
     this.invalidate();
+  }
+  setQuality(q) {
+    q = clamp(Math.round(q), 0, 2);
+    if (q === this.quality) return;
+    this.quality = q;
+    this.perf.dts.length = 0; this.perf.costs.length = 0;
+    this.resize();
   }
   resize() {
     const w = window.innerWidth, h = window.innerHeight;
-    this.dpr = Math.min(window.devicePixelRatio || 1, this.lowPower ? 1.5 : 2);
+    const cap = this.lowPower ? 1.25 : [1.25, 1.5, 2][this.quality];
+    this.dpr = Math.min(window.devicePixelRatio || 1, cap);
     this.canvas.width = Math.round(w * this.dpr);
     this.canvas.height = Math.round(h * this.dpr);
     this.canvas.style.width = w + 'px';
     this.canvas.style.height = h + 'px';
     const turned = (this.cam.w > this.cam.h) !== (w > h);
     this.cam.w = w; this.cam.h = h;
-    this.bgGrad = null;
+    this.bdKey = null;
     if (turned && this.layout.sysList.length) this.layout.placeSystems();
     this.invalidate();
   }
@@ -111,19 +127,50 @@ export class Galaxy {
   frame(now) {
     this.raf = 0;
     clearTimeout(this.idle);
-    const dt = Math.min(64, now - this.last);
+    const raw = now - this.last;
+    const dt = Math.min(64, raw);
     this.last = now;
-    if (!this.active || document.hidden) return;
+    if (!this.active || document.hidden) { this.chain = false; return; }
     const moving = this.cam.update(dt);
     const anim = this.layout.update(dt, this.motion && !this.lowPower);
     if (this.drag) this.edgePan(dt);
+    const t0 = performance.now();
     this.draw(now);
+    // Only frames that follow straight on from a busy frame say anything about speed.
+    if (this.chain) this.measure(raw, performance.now() - t0);
     if (moving || this.cam.held) this.h.onCamera?.();
     const busy = moving || anim || this.cam.held || this.effects.length || this.drag || this.shooting ||
       now - this.lastInteract < 400 || now - this.loadedAt < 1500;
-    if (busy) this.request();
-    else if (this.motion && !this.lowPower) this.idle = setTimeout(() => this.request(), 1000 / 24);
-    if (this.lensOn && now - this.lastSample > 1000 && this.h.onGlassTint) { this.lastSample = now; this.sampleTint(); }
+    this.chain = !!busy;
+    if (busy) { this.request(); return; }
+    // Idle: slow ambient motion. Lower quality means fewer idle frames (and less glass to re-blur).
+    if (this.motion && !this.lowPower) this.idle = setTimeout(() => this.request(), 1000 / [8, 15, 24][this.quality]);
+    // Adaptive glass tint reads pixels back from the GPU, which stalls Safari, so only do it
+    // once things have settled, and rarely.
+    if (this.lensOn && this.quality > 0 && this.h.onGlassTint && now - this.lastSample > 4000 && now - this.lastInteract > 1500) {
+      this.lastSample = now; this.sampleTint();
+    }
+  }
+
+  // Frame-time governor: step quality down when frames are slow, up when there is plenty of room.
+  // A steady ~33 ms with cheap drawing is iPhone Low Power Mode's 30 fps cap, not slowness.
+  measure(dt, cost) {
+    if (!this.autoQuality || this.lowPower || performance.now() - this.loadedAt < 2500 || dt > 250) return;
+    const p = this.perf;
+    p.dts.push(dt); p.costs.push(cost);
+    if (p.dts.length < 45) return;
+    const sorted = (a) => a.slice().sort((x, y) => x - y);
+    const d = sorted(p.dts), c = sorted(p.costs);
+    const med = d[d.length >> 1], p75 = d[Math.floor(d.length * 0.75)], cmed = c[c.length >> 1];
+    p.dts.length = 0; p.costs.length = 0;
+    const slow = med > 26 && (cmed > 8 || p75 > 40);
+    if (slow && this.quality > 0) {
+      p.dropped = true; p.good = 0;
+      this.setQuality(this.quality - 1);
+      this.h.onQuality?.(this.quality);
+    } else if (!slow && !p.dropped && this.quality < 2 && med < 19 && cmed < 4) {
+      if (++p.good >= 3) { p.good = 0; this.setQuality(this.quality + 1); this.h.onQuality?.(this.quality); }
+    } else p.good = 0;
   }
 
   // ---------- drawing ----------
@@ -134,12 +181,7 @@ export class Galaxy {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
-    if (!this.bgGrad) {
-      this.bgGrad = ctx.createRadialGradient(W / 2, H * 0.42, 0, W / 2, H * 0.42, Math.max(W, H) * 0.9);
-      this.bgGrad.addColorStop(0, T.bg2); this.bgGrad.addColorStop(1, T.bg);
-    }
-    ctx.fillStyle = this.bgGrad;
-    ctx.fillRect(0, 0, W, H);
+    this.drawBackdrop();
     this.drawBackground(t, add);
 
     const X = (x) => (x - cam.x) * s + W / 2;
@@ -225,8 +267,8 @@ export class Galaxy {
       if (vis(x, y, R * 5)) {
         const target = this.drag?.target?.type === 'sun';
         this.drawSun(x, y, R * (target ? 1.2 : 1), T.sun, t, add, 1);
-        const d = new Date();
-        labels.push({ x, y: y + R + 16, text: 'Today', sub: d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }), big: true });
+        const d = new Date(); d.setHours(0, 0, 0, 0);
+        labels.push({ x, y: y + R + 16, text: 'Today', sub: this.dateStr('day', d.getTime()), big: true });
       }
     }
 
@@ -278,28 +320,53 @@ export class Galaxy {
 
     this.drawEffects(pnow, X, Y, add);
     if (this.shooting) this.drawShootingStar(pnow, add);
-    if (this.lensOn && this.lens.length) this.drawLens();
+    if (this.lensOn && this.quality > 0 && this.lens.length) this.drawLens();
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
+  }
+
+  // Sky gradient and big soft clouds. They are pure blur, so they are drawn into a small
+  // quarter-resolution canvas, redrawn only when they actually move, and stretched to fill
+  // the screen in one draw instead of several huge overlapping glows every frame.
+  drawBackdrop() {
+    const { ctx, cam, theme: T } = this;
+    const W = cam.w, H = cam.h, f = 4;
+    const k = 0.11 * Math.pow(cam.scale / 0.4, 0.35);
+    const key = `${this.themeName}|${W}|${H}|${Math.round(cam.x * k)}|${Math.round(cam.y * k)}|${k.toFixed(4)}`;
+    const bd = this.bd ||= document.createElement('canvas');
+    if (key !== this.bdKey) {
+      this.bdKey = key;
+      const bw = Math.ceil(W / f), bh = Math.ceil(H / f);
+      if (bd.width !== bw || bd.height !== bh) { bd.width = bw; bd.height = bh; }
+      const b = bd.getContext('2d', { alpha: false });
+      b.setTransform(1 / f, 0, 0, 1 / f, 0, 0);
+      b.globalCompositeOperation = 'source-over';
+      b.globalAlpha = 1;
+      const g = b.createRadialGradient(W / 2, H * 0.42, 0, W / 2, H * 0.42, Math.max(W, H) * 0.9);
+      g.addColorStop(0, T.bg2); g.addColorStop(1, T.bg);
+      b.fillStyle = g;
+      b.fillRect(0, 0, W, H);
+      b.globalCompositeOperation = T.light ? 'source-over' : 'lighter';
+      b.globalAlpha = T.light ? 0.7 : 0.55;
+      for (const c of this.bgClouds) {
+        const size = c.size * k;
+        const x = W / 2 + (c.x - cam.x) * k, y = H / 2 + (c.y - cam.y) * k;
+        if (x + size / 2 < 0 || x - size / 2 > W || y + size / 2 < 0 || y - size / 2 > H) continue;
+        b.drawImage(S.halo(c.color, 0.5), x - size / 2, y - size / 2, size, size);
+      }
+    }
+    ctx.drawImage(bd, 0, 0, W, H);
   }
 
   drawBackground(t, add) {
     const { ctx, cam } = this;
     const W = cam.w, H = cam.h;
-    const k = 0.11 * Math.pow(cam.scale / 0.4, 0.35);
-    ctx.globalCompositeOperation = add;
-    ctx.globalAlpha = this.theme.light ? 0.7 : 0.55;
-    for (const c of this.bgClouds) {
-      const size = c.size * k;
-      const x = W / 2 + (c.x - cam.x) * k, y = H / 2 + (c.y - cam.y) * k;
-      if (x + size / 2 < 0 || x - size / 2 > W || y + size / 2 < 0 || y - size / 2 > H) continue;
-      ctx.drawImage(S.halo(c.color, 0.5), x - size / 2, y - size / 2, size, size);
-    }
     const layers = [
       { size: 384, count: 140, r: 0.5, seed: 7, speed: 0.02, alpha: 0.6 },
       { size: 448, count: 70, r: 0.8, seed: 13, speed: 0.05, alpha: 0.75 },
       { size: 512, count: 28, r: 1.15, seed: 29, speed: 0.09, alpha: 0.75 + 0.25 * Math.sin(t * 1.3) },
     ];
+    if (this.quality === 0) layers.shift(); // the faintest, densest layer
     const dpr = this.dpr;
     ctx.globalCompositeOperation = 'source-over';
     for (const L of layers) {
@@ -471,36 +538,64 @@ export class Galaxy {
     ctx.globalAlpha = 1;
   }
 
+  // Cached text width: measuring text and switching fonts are slow in Safari, and labels
+  // rarely change between frames.
+  textWidth(font, text) {
+    const key = font + '|' + text;
+    let w = this.textW.get(key);
+    if (w === undefined) {
+      if (this.textW.size > 4000) this.textW.clear();
+      if (this.curFont !== font) { this.ctx.font = font; this.curFont = font; }
+      w = this.ctx.measureText(text).width;
+      this.textW.set(key, w);
+    }
+    return w;
+  }
+  // Cached date strings (formatting dates with the locale is slow to do every frame).
+  dateStr(kind, ms) {
+    const key = kind + ms;
+    let s = this.strCache.get(key);
+    if (s === undefined) {
+      if (this.strCache.size > 2000) this.strCache.clear();
+      s = kind === 'day'
+        ? new Date(ms).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })
+        : new Date(ms).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+      this.strCache.set(key, s);
+    }
+    return s;
+  }
+
   drawLabels(labels) {
     const { ctx, theme: T } = this;
     ctx.globalCompositeOperation = 'source-over';
     ctx.textAlign = 'center';
     ctx.lineJoin = 'round';
     ctx.strokeStyle = T.outline;
+    this.curFont = null; // font state may have changed elsewhere this frame
+    const setFont = (f) => { if (this.curFont !== f) { ctx.font = f; this.curFont = f; } };
+    const BIG = `700 13px ${ROUNDED}`, SMALL = `600 11.5px ${FONT}`, SUB = `500 10.5px ${FONT}`;
     let n = 0;
     const placed = [];
     labels.sort((a, b) => (b.big ? 1 : 0) - (a.big ? 1 : 0));
     for (const l of labels) {
       if (n > 160) break;
       if (l.x < -100 || l.x > this.cam.w + 100 || l.y < -20 || l.y > this.cam.h + 30) continue;
-      ctx.font = l.big ? `700 13px ${ROUNDED}` : `600 11.5px ${FONT}`;
+      const font = l.big ? BIG : SMALL;
       // skip labels that would overlap one already drawn (bigger labels win)
-      const w = ctx.measureText(l.text).width / 2 + 4;
+      const w = this.textWidth(font, l.text) / 2 + 4;
       const box = { x0: l.x - w, x1: l.x + w, y0: l.y - 12, y1: l.y + (l.sub || l.comet ? 16 : 4) };
       if (placed.some((p) => box.x0 < p.x1 && box.x1 > p.x0 && box.y0 < p.y1 && box.y1 > p.y0)) continue;
       placed.push(box);
       n++;
+      setFont(font);
       ctx.lineWidth = 3;
       ctx.strokeText(l.text, l.x, l.y);
       ctx.fillStyle = T.text;
       ctx.fillText(l.text, l.x, l.y);
       let sub = l.sub;
-      if (l.comet) {
-        const d = new Date(l.comet.dueAt);
-        sub = l.comet.dueAt < Date.now() ? 'Overdue' : d.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
-      }
+      if (l.comet) sub = l.comet.dueAt < Date.now() ? 'Overdue' : this.dateStr('due', l.comet.dueAt);
       if (sub) {
-        ctx.font = `500 10.5px ${FONT}`;
+        setFont(SUB);
         ctx.strokeText(sub, l.x, l.y + 13);
         ctx.fillStyle = l.comet && l.comet.dueAt < Date.now() ? '#ff7a7a' : T.dim;
         ctx.fillText(sub, l.x, l.y + 13);
@@ -510,11 +605,15 @@ export class Galaxy {
 
   constellationLabels(X, Y, labels) {
     const L = this.layout;
-    const adj = new Map();
-    for (const [a, b] of L.edges) {
-      (adj.get(a.id) || adj.set(a.id, []).get(a.id)).push(b);
-      (adj.get(b.id) || adj.set(b.id, []).get(b.id)).push(a);
+    if (this.adjFor !== L.edges) { // rebuilt only when the links change
+      this.adjFor = L.edges;
+      this.adj = new Map();
+      for (const [a, b] of L.edges) {
+        (this.adj.get(a.id) || this.adj.set(a.id, []).get(a.id)).push(b);
+        (this.adj.get(b.id) || this.adj.set(b.id, []).get(b.id)).push(a);
+      }
     }
+    const adj = this.adj;
     for (const c of store.state.constellations) {
       const start = L.bodies.get(c.anchorId);
       if (!start || !adj.has(start.id)) continue;
@@ -534,14 +633,25 @@ export class Galaxy {
   // ---------- liquid glass lens ----------
   // Re-draws the galaxy under each glass control slightly magnified in the middle and bent at
   // the edges, so the blurred glass on top looks like it refracts the stars behind it.
+  // Safari copies the whole canvas every time a canvas is drawn onto itself, so the area under
+  // each control is copied once into a separate buffer and the bends are drawn from there.
   drawLens() {
     const { ctx, canvas } = this;
     const dpr = this.dpr;
+    const cw = canvas.width, ch = canvas.height;
+    const buf = this.lensBuf ||= document.createElement('canvas');
+    if (buf.width !== cw || buf.height !== ch) { buf.width = cw; buf.height = ch; }
+    const bctx = buf.getContext('2d', { alpha: false });
+    for (const g of this.lens) {
+      if (!g || g.w < 4) continue;
+      const x0 = clamp(Math.floor(g.x * dpr), 0, cw), y0 = clamp(Math.floor(g.y * dpr), 0, ch);
+      const x1 = clamp(Math.ceil((g.x + g.w) * dpr), 0, cw), y1 = clamp(Math.ceil((g.y + g.h) * dpr), 0, ch);
+      if (x1 - x0 > 0 && y1 - y0 > 0) bctx.drawImage(canvas, x0, y0, x1 - x0, y1 - y0, x0, y0, x1 - x0, y1 - y0);
+    }
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
-    const cw = canvas.width, ch = canvas.height;
     const rr = (x, y, w, h, r) => {
       r = Math.max(0, Math.min(r, w / 2, h / 2));
       ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
@@ -552,7 +662,7 @@ export class Galaxy {
       let sx = X + (W - sw) / 2, sy = Y + (H - sh) / 2;
       sx = clamp(sx, 0, cw - sw); sy = clamp(sy, 0, ch - sh);
       if (sw > cw || sh > ch) return;
-      ctx.drawImage(canvas, sx, sy, sw, sh, X, Y, W, H);
+      ctx.drawImage(buf, sx, sy, sw, sh, X, Y, W, H);
     };
     for (const g of this.lens) {
       if (!g || g.w < 4) continue;
@@ -561,7 +671,7 @@ export class Galaxy {
       ctx.beginPath(); rr(X, Y, W, H, R); ctx.clip();
       blit(X, Y, W, H, 1.07);
       const band = Math.min(W, H) * 0.2;
-      const steps = [[0, 0.8], [band * 0.34, 0.86], [band * 0.67, 0.93]];
+      const steps = this.quality >= 2 ? [[0, 0.8], [band * 0.34, 0.86], [band * 0.67, 0.93]] : [[0, 0.82], [band * 0.5, 0.91]];
       for (const [inset, m] of steps) {
         ctx.save();
         ctx.beginPath();
